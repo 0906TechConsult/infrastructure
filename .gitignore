@@ -1,0 +1,21 @@
+# Environment & secrets
+.env
+.env.*
+!.env.dev.example
+!.env.prod.example
+
+# Traefik ACME certificates & runtime logs
+traefik/acme.json
+*.log
+
+# Local backups & artifacts
+backups/
+*.dump
+*.tar.gz
+*.sha256
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.swp
+*~

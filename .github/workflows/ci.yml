@@ -1,0 +1,41 @@
+name: Infrastructure CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  validate-compose:
+    name: Validate Docker Compose & Shell Scripts
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate compose.dev.yml
+        run: docker compose -f compose.dev.yml --env-file .env.dev.example config -q
+
+      - name: Validate compose.prod.yml
+        run: docker compose -f compose.prod.yml --env-file .env.prod.example config -q
+
+      - name: Lint shell scripts (shellcheck)
+        run: |
+          bash -n scripts/*.sh
+          shellcheck scripts/*.sh
+
+  security-scan:
+    name: Trivy IaC Misconfiguration Scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run Trivy config scan
+        run: |
+          docker run --rm -v "${{ github.workspace }}:/workspace" \
+            aquasec/trivy:latest config --exit-code 1 --severity HIGH,CRITICAL /workspace

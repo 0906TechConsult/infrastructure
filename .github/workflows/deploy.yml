@@ -1,0 +1,59 @@
+name: Production Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "GHCR image tag to deploy (e.g. latest, sha-abc1234, v1.0.0)"
+        required: true
+        default: "latest"
+        type: string
+
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy to Production Server
+    runs-on: ubuntu-latest
+    # Uncomment after creating the 'production' environment in GitHub repo Settings -> Environments:
+    # environment: production
+    steps:
+      - name: Checkout infrastructure
+        uses: actions/checkout@v4
+
+      - name: Configure SSH agent
+        uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.PROD_SSH_KEY }}
+
+      - name: Sync infrastructure files & execute zero-downtime deploy
+        env:
+          PROD_HOST: ${{ secrets.PROD_HOST }}
+          PROD_USER: ${{ secrets.PROD_USER }}
+          PROD_PORT: ${{ secrets.PROD_PORT || '22' }}
+          GHCR_TOKEN: ${{ secrets.GHCR_TOKEN }}
+          GITHUB_ACTOR: ${{ github.actor }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.ssh
+          ssh-keyscan -p "${PROD_PORT}" -H "${PROD_HOST}" >> ~/.ssh/known_hosts
+
+          rsync -avz -e "ssh -p ${PROD_PORT}" \
+            compose.prod.yml Makefile traefik scripts .env.prod.example \
+            "${PROD_USER}@${PROD_HOST}:/opt/0906tech/infrastructure/"
+
+          ssh -p "${PROD_PORT}" "${PROD_USER}@${PROD_HOST}" bash -s <<EOF
+          set -euo pipefail
+          cd /opt/0906tech/infrastructure
+          chmod +x scripts/*.sh
+          if [[ -n "${GHCR_TOKEN}" ]]; then
+            echo "${GHCR_TOKEN}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+          fi
+          IMAGE_TAG="${IMAGE_TAG}" ./scripts/deploy.sh
+          EOF
