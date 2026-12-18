@@ -11,9 +11,12 @@ api:
   insecure: false
 
 ping:
-  entryPoint: traefik
+  entryPoint: ping
 
 entryPoints:
+  ping:
+    address: ":8082"
+
   web:
     address: ":80"
     http:
@@ -26,6 +29,11 @@ entryPoints:
   websecure:
     address: ":443"
     http3: {}
+    transport:
+      respondingTimeouts:
+        readTimeout: 30s
+        writeTimeout: 30s
+        idleTimeout: 120s
     http:
       tls:
         certResolver: letsencrypt

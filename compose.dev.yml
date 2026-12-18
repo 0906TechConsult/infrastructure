@@ -1,9 +1,15 @@
 # ==============================================================================
 # 0906 Technologies — Unified Local Development Stack
-# Usage: make dev (or docker compose -f compose.dev.yml --env-file .env.dev up --build)
+# Usage: make dev (core) | make dev-tools (core + Adminer DB UI)
 # ==============================================================================
 
 name: ${COMPOSE_PROJECT_NAME:-0906tech-dev}
+
+x-dev-logging: &dev-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
 
 services:
   postgres:
@@ -23,6 +29,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 12
+    logging: *dev-logging
     networks:
       - dev_net
 
@@ -39,6 +46,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 12
+    logging: *dev-logging
     networks:
       - dev_net
 
@@ -59,12 +67,14 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+    logging: *dev-logging
     networks:
       - dev_net
 
   minio-init:
     image: minio/mc:RELEASE.2025-02-15T10-36-16Z
     container_name: 0906-dev-minio-init
+    restart: "no"
     depends_on:
       minio:
         condition: service_healthy
@@ -74,6 +84,7 @@ services:
       mc mb -p local/${S3_BUCKET:-techconsult-uploads} || true;
       exit 0;
       "
+    logging: *dev-logging
     networks:
       - dev_net
 
@@ -83,6 +94,12 @@ services:
     ports:
       - "1025:1025"
       - "8025:8025"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8025/api/v1/info"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    logging: *dev-logging
     networks:
       - dev_net
 
@@ -91,6 +108,8 @@ services:
       context: ../backend
       dockerfile: Dockerfile.dev
     container_name: 0906-dev-api
+    init: true
+    restart: unless-stopped
     ports:
       - "8080:8080"
     env_file:
@@ -104,6 +123,8 @@ services:
       SMTP_PORT: 1025
     volumes:
       - ../backend:/app
+      - go_pkg_mod:/go/pkg/mod
+      - go_build_cache:/root/.cache/go-build
     depends_on:
       postgres:
         condition: service_healthy
@@ -118,6 +139,7 @@ services:
       retries: 10
       start_period: 20s
     stop_grace_period: 30s
+    logging: *dev-logging
     networks:
       - dev_net
 
@@ -126,6 +148,8 @@ services:
       context: ../backend
       dockerfile: Dockerfile.dev
     container_name: 0906-dev-worker
+    init: true
+    restart: unless-stopped
     command: ["go", "run", "./cmd/worker"]
     env_file:
       - path: .env.dev
@@ -138,6 +162,8 @@ services:
       SMTP_PORT: 1025
     volumes:
       - ../backend:/app
+      - go_pkg_mod:/go/pkg/mod
+      - go_build_cache:/root/.cache/go-build
     depends_on:
       postgres:
         condition: service_healthy
@@ -146,6 +172,7 @@ services:
       minio:
         condition: service_healthy
     stop_grace_period: 30s
+    logging: *dev-logging
     networks:
       - dev_net
 
@@ -154,6 +181,8 @@ services:
       context: ../frontend
       dockerfile: Dockerfile.dev
     container_name: 0906-dev-frontend
+    init: true
+    restart: unless-stopped
     ports:
       - "3000:3000"
     env_file:
@@ -173,7 +202,31 @@ services:
     depends_on:
       api:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    stop_grace_period: 15s
+    logging: *dev-logging
+    networks:
+      - dev_net
+
+  # Optional developer tools (start with `make dev-tools`)
+  adminer:
+    image: adminer:4.8.1
+    container_name: 0906-dev-adminer
+    profiles: ["tools"]
     restart: unless-stopped
+    ports:
+      - "8081:8080"
+    environment:
+      ADMINER_DEFAULT_SERVER: postgres
+    depends_on:
+      postgres:
+        condition: service_healthy
+    logging: *dev-logging
     networks:
       - dev_net
 
@@ -181,6 +234,8 @@ volumes:
   pgdata_dev:
   redisdata_dev:
   miniodata_dev:
+  go_pkg_mod:
+  go_build_cache:
   frontend_node_modules:
   frontend_next_cache:
 

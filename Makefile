@@ -24,8 +24,9 @@ else
 endif
 
 .PHONY: help init-env generate-secrets doctor \
-	dev dev-d dev-down dev-restart dev-logs dev-ps dev-clean \
-	prod-pull prod-up prod-build prod-deploy prod-down prod-logs prod-ps \
+	dev dev-d dev-tools dev-down dev-restart dev-logs dev-ps dev-clean \
+	dev-test-backend dev-test-frontend \
+	prod-pull prod-up prod-build prod-deploy prod-rollback prod-down prod-logs prod-ps prod-status \
 	migrate-up migrate-down db-shell redis-cli backup restore \
 	validate security-scan smoke-test
 
@@ -87,6 +88,15 @@ dev: .require-docker .require-env-dev ## Start full local dev stack (foreground 
 dev-d: .require-docker .require-env-dev ## Start full local dev stack in background
 	$(DEV_COMPOSE) up --build -d
 
+dev-tools: .require-docker .require-env-dev ## Start local dev stack + Adminer DB UI (http://localhost:8081)
+	$(DEV_COMPOSE) --profile tools up --build -d
+
+dev-test-backend: ## Run Go backend test suite with race detector
+	$(MAKE) -C ../backend test-race
+
+dev-test-frontend: ## Run frontend TypeScript check and ESLint
+	$(MAKE) -C ../frontend typecheck lint
+
 dev-down: .require-docker .require-env-dev ## Stop local dev stack
 	$(DEV_COMPOSE) down
 
@@ -120,6 +130,14 @@ prod-build: .require-docker .check-prod-secrets ## Build and start production st
 prod-deploy: .require-docker .check-prod-secrets ## Safe production deploy (pre-backup + pull + health gate + auto-rollback)
 	./scripts/deploy.sh
 
+prod-rollback: .require-docker .check-prod-secrets ## Roll back production app services to :rollback snapshot
+	@read -r -p "Roll back PRODUCTION api, worker, and frontend to :rollback? [y/N] " ans; \
+	if [ "$$ans" = "y" ] || [ "$$ans" = "Y" ]; then \
+		IMAGE_TAG=rollback $(PROD_COMPOSE) up -d --remove-orphans; \
+	else \
+		echo "Aborted."; \
+	fi
+
 prod-down: .require-docker .require-env-prod ## Stop production stack (with confirmation)
 	@read -r -p "Stop PRODUCTION stack? [y/N] " ans; \
 	if [ "$$ans" = "y" ] || [ "$$ans" = "Y" ]; then \
@@ -133,6 +151,11 @@ prod-logs: .require-docker .require-env-prod ## Follow production logs
 
 prod-ps: .require-docker .require-env-prod ## Show production container status
 	$(PROD_COMPOSE) ps
+
+prod-status: .require-docker .require-env-prod ## Show production container status and live CPU/RAM usage
+	$(PROD_COMPOSE) ps
+	@echo ""
+	@docker stats --no-stream --format "table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.PIDs}}" $$(docker ps -q --filter "name=0906-prod-") 2>/dev/null || true
 
 # --- Database, Storage & Backups ---
 migrate-up: .require-docker .require-env-dev ## Run backend DB migrations up (dev stack)
@@ -163,6 +186,7 @@ validate: ## Validate Compose configs and shell scripts
 	@echo "Checking shell script syntax..."
 	@bash -n scripts/*.sh
 	@if command -v shellcheck >/dev/null 2>&1; then shellcheck scripts/*.sh; fi
+	@if command -v yamllint >/dev/null 2>&1; then yamllint -c .yamllint.yml .; fi
 	@echo "All validations passed."
 
 security-scan: ## Run Trivy IaC misconfiguration scan on infrastructure/

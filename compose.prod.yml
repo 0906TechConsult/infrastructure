@@ -66,6 +66,7 @@ services:
   traefik:
     image: traefik:v3.3
     container_name: 0906-prod-traefik
+    init: true
     restart: unless-stopped
     depends_on:
       - socket-proxy
@@ -228,6 +229,7 @@ services:
   minio-init:
     image: minio/mc:RELEASE.2025-02-15T10-36-16Z
     container_name: 0906-prod-minio-init
+    restart: "no"
     depends_on:
       minio:
         condition: service_healthy
@@ -251,6 +253,7 @@ services:
       args:
         TARGET: api
     container_name: 0906-prod-api
+    init: true
     restart: unless-stopped
     <<: *security-hardening
     tmpfs:
@@ -310,6 +313,7 @@ services:
       args:
         TARGET: worker
     container_name: 0906-prod-worker
+    init: true
     restart: unless-stopped
     <<: *security-hardening
     tmpfs:
@@ -350,6 +354,7 @@ services:
       context: ../frontend
       dockerfile: Dockerfile
     container_name: 0906-prod-frontend
+    init: true
     restart: unless-stopped
     <<: *security-hardening
     tmpfs:
@@ -400,7 +405,11 @@ services:
   dozzle:
     image: amir20/dozzle:v8.12
     container_name: 0906-prod-dozzle
+    init: true
     restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=16M,noexec,nosuid
     depends_on:
       - socket-proxy
     security_opt:
@@ -430,6 +439,7 @@ services:
   uptime-kuma:
     image: louislam/uptime-kuma:1.23.16
     container_name: 0906-prod-uptime
+    init: true
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
@@ -462,6 +472,7 @@ services:
   backup:
     image: postgres:17-alpine
     container_name: 0906-prod-backup
+    init: true
     restart: unless-stopped
     security_opt:
       - no-new-privileges:true
