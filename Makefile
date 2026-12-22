@@ -7,6 +7,8 @@ SHELL := /usr/bin/env bash
 
 DEV_COMPOSE  := docker compose -f compose.dev.yml --env-file .env.dev
 PROD_COMPOSE := docker compose -f compose.prod.yml --env-file .env.prod
+IMAGE_TAG    ?= latest
+SERVICE      ?=
 
 # Colors (disabled automatically when not a TTY)
 ifneq (,$(findstring xterm,$(TERM)))
@@ -24,10 +26,11 @@ else
 endif
 
 .PHONY: help init-env generate-secrets doctor \
-	dev dev-d dev-tools dev-down dev-restart dev-logs dev-ps dev-clean \
-	dev-test-backend dev-test-frontend \
-	prod-pull prod-up prod-build prod-deploy prod-rollback prod-down prod-logs prod-ps prod-status \
-	migrate-up migrate-down db-shell redis-cli backup restore \
+	dev dev-d dev-deps dev-tools dev-down dev-restart dev-logs dev-ps dev-clean \
+	dev-test-backend dev-test-frontend test-all \
+	prod-preflight prod-pull prod-up prod-build prod-build-push prod-deploy \
+	prod-restart prod-rollback prod-down prod-logs prod-ps prod-status prod-prune \
+	migrate-up migrate-down db-shell redis-cli prod-db-shell prod-redis-cli backup restore \
 	validate security-scan smoke-test
 
 # ------------------------------------------------------------------------------
@@ -37,7 +40,7 @@ help: ## Show all available infrastructure commands
 	@printf "$(BLUE)0906 Technologies — Enterprise Infrastructure$(RESET)\n\n"
 	@awk 'BEGIN {FS = ":.*##"; section="General"} \
 		/^# --- / { section=$$0; gsub(/^# --- | ---$$/, "", section); printf "\n$(CYAN)%s:$(RESET)\n", section } \
-		/^[a-zA-Z0-9_-]+:.*?## / { printf "  $(GREEN)%-20s$(RESET) %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
+		/^[a-zA-Z0-9_-]+:.*?## / { printf "  $(GREEN)%-22s$(RESET) %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
 	@echo ""
 
 # ------------------------------------------------------------------------------
@@ -88,6 +91,9 @@ dev: .require-docker .require-env-dev ## Start full local dev stack (foreground 
 dev-d: .require-docker .require-env-dev ## Start full local dev stack in background
 	$(DEV_COMPOSE) up --build -d
 
+dev-deps: .require-docker .require-env-dev ## Start only backing services (Postgres, Redis, MinIO, Mailpit)
+	$(DEV_COMPOSE) up -d postgres redis minio minio-init mailpit
+
 dev-tools: .require-docker .require-env-dev ## Start local dev stack + Adminer DB UI (http://localhost:8081)
 	$(DEV_COMPOSE) --profile tools up --build -d
 
@@ -97,14 +103,17 @@ dev-test-backend: ## Run Go backend test suite with race detector
 dev-test-frontend: ## Run frontend TypeScript check and ESLint
 	$(MAKE) -C ../frontend typecheck lint
 
+test-all: validate dev-test-backend dev-test-frontend ## Run infra validation + backend tests + frontend checks
+	@echo "All infrastructure, backend, and frontend checks passed."
+
 dev-down: .require-docker .require-env-dev ## Stop local dev stack
 	$(DEV_COMPOSE) down
 
-dev-restart: .require-docker .require-env-dev ## Restart local dev stack
-	$(DEV_COMPOSE) restart
+dev-restart: .require-docker .require-env-dev ## Restart local dev stack (or SERVICE=<name>)
+	$(DEV_COMPOSE) restart $(SERVICE)
 
-dev-logs: .require-docker .require-env-dev ## Follow local dev logs
-	$(DEV_COMPOSE) logs -f
+dev-logs: .require-docker .require-env-dev ## Follow local dev logs (or SERVICE=<name>)
+	$(DEV_COMPOSE) logs -f --tail=200 $(SERVICE)
 
 dev-ps: .require-docker .require-env-dev ## Show local dev container status
 	$(DEV_COMPOSE) ps
@@ -118,17 +127,27 @@ dev-clean: .require-docker .require-env-dev ## Remove local dev containers and v
 	fi
 
 # --- Production Operations ---
-prod-pull: .require-docker .require-env-prod ## Pull production GHCR images
-	$(PROD_COMPOSE) pull
+prod-preflight: doctor validate .check-prod-secrets ## Run pre-deployment checks (host, configs, prod secrets)
+	@echo "Production preflight checks passed."
+
+prod-pull: .require-docker .require-env-prod ## Pull production GHCR images (override with IMAGE_TAG=...)
+	IMAGE_TAG=$(IMAGE_TAG) $(PROD_COMPOSE) pull
 
 prod-up: .require-docker .check-prod-secrets ## Start production stack using registry images
-	$(PROD_COMPOSE) up -d --remove-orphans
+	IMAGE_TAG=$(IMAGE_TAG) $(PROD_COMPOSE) up -d --remove-orphans
 
 prod-build: .require-docker .check-prod-secrets ## Build and start production stack from local sibling repos
-	$(PROD_COMPOSE) up -d --build --remove-orphans
+	IMAGE_TAG=$(IMAGE_TAG) $(PROD_COMPOSE) up -d --build --remove-orphans
+
+prod-build-push: .require-docker .check-prod-secrets ## Build & push api, worker, frontend images to GHCR (IMAGE_TAG=...)
+	IMAGE_TAG=$(IMAGE_TAG) $(PROD_COMPOSE) build api worker frontend
+	IMAGE_TAG=$(IMAGE_TAG) $(PROD_COMPOSE) push api worker frontend
 
 prod-deploy: .require-docker .check-prod-secrets ## Safe production deploy (pre-backup + pull + health gate + auto-rollback)
-	./scripts/deploy.sh
+	IMAGE_TAG=$(IMAGE_TAG) ./scripts/deploy.sh
+
+prod-restart: .require-docker .check-prod-secrets ## Restart production stack (or SERVICE=<name>)
+	$(PROD_COMPOSE) restart $(SERVICE)
 
 prod-rollback: .require-docker .check-prod-secrets ## Roll back production app services to :rollback snapshot
 	@read -r -p "Roll back PRODUCTION api, worker, and frontend to :rollback? [y/N] " ans; \
@@ -146,8 +165,8 @@ prod-down: .require-docker .require-env-prod ## Stop production stack (with conf
 		echo "Aborted."; \
 	fi
 
-prod-logs: .require-docker .require-env-prod ## Follow production logs
-	$(PROD_COMPOSE) logs -f --tail=200
+prod-logs: .require-docker .require-env-prod ## Follow production logs (or SERVICE=<name>)
+	$(PROD_COMPOSE) logs -f --tail=200 $(SERVICE)
 
 prod-ps: .require-docker .require-env-prod ## Show production container status
 	$(PROD_COMPOSE) ps
@@ -156,6 +175,9 @@ prod-status: .require-docker .require-env-prod ## Show production container stat
 	$(PROD_COMPOSE) ps
 	@echo ""
 	@docker stats --no-stream --format "table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.PIDs}}" $$(docker ps -q --filter "name=0906-prod-") 2>/dev/null || true
+
+prod-prune: .require-docker ## Safely prune dangling Docker images older than 7 days (keeps volumes)
+	docker image prune -af --filter "until=168h"
 
 # --- Database, Storage & Backups ---
 migrate-up: .require-docker .require-env-dev ## Run backend DB migrations up (dev stack)
@@ -169,6 +191,14 @@ db-shell: .require-docker .require-env-dev ## Open psql shell in dev Postgres
 
 redis-cli: .require-docker .require-env-dev ## Open redis-cli in dev Redis
 	$(DEV_COMPOSE) exec redis redis-cli
+
+prod-db-shell: .require-docker .require-env-prod ## Open psql shell in production Postgres
+	@set -a && source .env.prod && set +a && \
+	$(PROD_COMPOSE) exec postgres psql -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"
+
+prod-redis-cli: .require-docker .require-env-prod ## Open authenticated redis-cli in production Redis
+	@set -a && source .env.prod && set +a && \
+	$(PROD_COMPOSE) exec redis redis-cli -a "$${REDIS_PASSWORD}"
 
 backup: .require-docker .require-env-prod ## Run immediate verified production Postgres & MinIO backup
 	./scripts/backup.sh
