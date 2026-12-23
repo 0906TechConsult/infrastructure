@@ -230,6 +230,35 @@ services:
     networks:
       - dev_net
 
+  monitor:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile.dev
+    container_name: 0906-dev-monitor
+    init: true
+    restart: unless-stopped
+    command: ["go", "run", "./cmd/monitor"]
+    env_file:
+      - path: .env.dev
+        required: false
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-techconsult}?sslmode=disable
+      MONITOR_API_URL: http://api:8080/api/v1/internal/monitor/events
+      MONITOR_TICK_SEC: ${MONITOR_TICK_SEC:-60}
+      MONITOR_WEBHOOK_SECRET: ${MONITOR_WEBHOOK_SECRET:-dev-monitor-secret-change-in-prod}
+    volumes:
+      - ../backend:/app
+      - go_pkg_mod:/go/pkg/mod
+      - go_build_cache:/root/.cache/go-build
+    depends_on:
+      postgres:
+        condition: service_healthy
+      api:
+        condition: service_started
+    logging: *dev-logging
+    networks:
+      - dev_net
+
 volumes:
   pgdata_dev:
   redisdata_dev:
